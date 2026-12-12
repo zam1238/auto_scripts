@@ -367,14 +367,15 @@ jobs:
         run: |
           set +e
           current_run="${{ github.run_id }}"
-          cutoff_epoch=$(date -d '24 hours ago' +%s)
+          # 保留 7 天：与 hus 系列清理步调一致（hus 那份清全仓库、这份清自己这个 workflow）。
+          cutoff_epoch=$(date -d '7 days ago' +%s)
           # ★ 必须带 --workflow 限定在本 workflow：不加的话 gh run list 会列出
           #   整个仓库所有 workflow 的运行记录，下面就会把别的 workflow（hus/sb/…）
           #   的历史一起删掉。
           runs=$(gh run list \
             --repo "$GITHUB_REPOSITORY" \
             --workflow="woiden-renew.yml" \
-            --limit=100 \
+            --limit=500 \
             --json databaseId,createdAt,status \
             --jq '.[] | [.databaseId, .createdAt, .status] | @tsv' 2>/dev/null)
           if [ -z "$runs" ]; then
@@ -395,12 +396,12 @@ jobs:
           done <<< "$runs")
 
           if [ -z "$to_delete" ]; then
-            echo "清理完成：没有超过 24 小时的已完成记录"
+            echo "清理完成：没有超过 7 天的已完成记录"
             exit 0
           fi
 
           count=$(echo "$to_delete" | wc -l | tr -d ' ')
-          echo "待删除 $count 条超过 24 小时的已完成记录（并发 10 路）"
+          echo "待删除 $count 条超过 7 天的已完成记录（并发 10 路）"
           echo "$to_delete" | xargs -P 10 -I{} sh -c 'gh run delete "$1" --repo "$2" >/dev/null 2>&1 || true' _ {} "$GITHUB_REPOSITORY"
-          echo "清理完成：保留最近 24 小时记录及所有未完成记录"
+          echo "清理完成：保留最近 7 天记录及所有未完成记录"
 
