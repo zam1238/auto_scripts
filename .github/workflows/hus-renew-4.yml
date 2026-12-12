@@ -253,13 +253,13 @@ jobs:
           set +e
           python3 -u hus-renew.py > hus-renew.log 2>&1
           status=$?
-          if [ "$status" -ne 0 ]; then
-            echo "---- 日志全文（失败，完整输出）----"
-            cat hus-renew.log || true
-          else
-            echo "---- 日志尾部（最后 80 行）----"
-            tail -n 80 hus-renew.log || true
-          fi
+          # 无论成败都输出全文。原先只在失败时 cat，成功时只 tail 最后 80 行，而
+          # 代理建连（[PROXY n/3]）、出口通道、WARP 轮换这些关键判定全在日志开头，
+          # 被截掉后只能靠 artifact 还原现场，artifact 又在 7 天后过期。
+          # 单班日志量级仅几十 KB，全量输出对 Actions 日志没有压力；
+          # artifact 里另有一份完整 hus-renew.log（retention-days: 7）。
+          echo "---- 日志全文（完整输出，退出码 ${status}）----"
+          cat hus-renew.log || true
           echo "---- 退出码: ${status} ----"
           exit "$status"
 
@@ -343,10 +343,14 @@ jobs:
         run: |
           set +e
           current_run="${{ github.run_id }}"
-          cutoff_epoch=$(date -d '24 hours ago' +%s)
+          # 保留 7 天：够覆盖一个失败排查周期，又不至于把 Actions 记录堆成仓库负担。
+          cutoff_epoch=$(date -d '7 days ago' +%s)
+          # 量级估算：hus 4 份 × 12 班/天 + woiden 2 份 × 12 班/天 + 其余 ~8 份/天
+          # ≈ 80-100 条/天，7 天约 600-900 条；留 2000 的余量，避免早期记录
+          # 因列表截断而漏删（gh 会自动分页拉取）。
           runs=$(gh run list \
             --repo "$GITHUB_REPOSITORY" \
-            --limit=100 \
+            --limit=2000 \
             --json databaseId,createdAt,status \
             --jq '.[] | [.databaseId, .createdAt, .status] | @tsv' 2>/dev/null)
           if [ -z "$runs" ]; then
@@ -367,12 +371,12 @@ jobs:
           done <<< "$runs")
 
           if [ -z "$to_delete" ]; then
-            echo "清理完成：没有超过 24 小时的已完成记录"
+            echo "清理完成：没有超过 7 天的已完成记录"
             exit 0
           fi
 
           count=$(echo "$to_delete" | wc -l | tr -d ' ')
-          echo "待删除 $count 条超过 24 小时的已完成记录（并发 10 路）"
+          echo "待删除 $count 条超过 7 天的已完成记录（并发 10 路）"
           echo "$to_delete" | xargs -P 10 -I{} sh -c 'gh run delete "$1" --repo "$2" >/dev/null 2>&1 || true' _ {} "$GITHUB_REPOSITORY"
-          echo "清理完成：保留最近 24 小时记录及所有未完成记录"
+          echo "清理完成：保留最近 7 天记录及所有未完成记录"
 
